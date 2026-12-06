@@ -938,6 +938,13 @@ async function loadSamplePatientEMR(mrn = '') {
 
 // Return back to search box view
 function backToPatientMRNSearch() {
+    // Clear active patient & prescription pointers and reset investigation UI state so subsequent actions cannot hit stale records
+    _rxPatient = null;
+    _rxPrescriptionId = null;
+    if (typeof resetInvestigationState === 'function') {
+        resetInvestigationState();
+    }
+
     // Exit dedicated prescription mode: restore site navbars & tabs
     document.body.classList.remove('prescription-mode');
     const portalNav = document.querySelector('.portal-nav');
@@ -1820,6 +1827,8 @@ function printPrescription(rxId) {
         const adviceList = [];
         const complaints = document.getElementById('rx_complaints')?.value.trim();
         if (complaints) adviceList.push(`Complaints: ${complaints}`);
+        const investigationText = (document.getElementById('rx_investigation')?.value || '').replace(/\r\n/g, '\n').split('\n').map(s => s.trim()).filter(Boolean).join(' | ');
+        if (investigationText) adviceList.push(`Investigation: ${investigationText}`);
         const glassOD = document.getElementById('rx_glass_od')?.value.trim();
         const glassOS = document.getElementById('rx_glass_os')?.value.trim();
         if (glassOD || glassOS) adviceList.push(`Glass: OD [${glassOD || '-'}] | OS [${glassOS || '-'}]`);
@@ -2281,5 +2290,11 @@ Object.defineProperty(window, '_currentMedications', {
 Object.defineProperty(window, '_rxPatient', {
     get: function () { return _rxPatient; },
     set: function (v) { _rxPatient = v; },
+    configurable: true
+});
+
+Object.defineProperty(window, '_rxPrescriptionId', {
+    get: function () { return _rxPrescriptionId; },
+    set: function (v) { _rxPrescriptionId = v; },
     configurable: true
 });
