@@ -37,7 +37,8 @@
 }
 
 /* ── Modal Card ───────────────────────────────────────────────────────────── */
-.investigation-modal-card {
+.investigation-modal-card,
+.modal-card.investigation-modal-card {
     background: #ffffff;
     border-radius: 16px;
     border: 1px solid #e2e8f0;
@@ -186,7 +187,8 @@
 .investigation-modal-body {
     flex: 0 1 auto;
     min-height: 0;
-    overflow: visible;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding: 12px 20px;
     display: flex;
     flex-direction: column;
@@ -298,6 +300,7 @@
     flex-direction: column;
     gap: 8px;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+    flex-shrink: 0;
 }
 
 .inv-controls-row {
@@ -417,7 +420,7 @@
 
 /* ── 3. Investigation Clinical Table ─────────────────────────────────────── */
 .inv-table-section {
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -481,7 +484,8 @@
 /* col-date width is set in the Date, Time, By & Hospital section below */
 
 .inv-grid-table th.col-action {
-    width: 74px;
+    width: 98px;
+    min-width: 92px;
     text-align: center;
 }
 
@@ -1212,18 +1216,30 @@
 
 .btn-inv-delete,
 .btn-inv-save-row,
-.btn-inv-edit {
+.btn-inv-edit,
+.btn-inv-expand {
     border: none;
     background: transparent;
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 6px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.86rem;
+    font-size: 0.84rem;
     cursor: pointer;
     transition: all 0.14s ease;
+}
+
+.btn-inv-expand {
+    color: #0284c7;
+}
+
+.btn-inv-expand:hover,
+.btn-inv-expand.active {
+    background: #e0f2fe;
+    color: #0369a1;
+    transform: scale(1.08);
 }
 
 .btn-inv-edit {
@@ -1723,7 +1739,8 @@ textarea.inv-field-locked,
    RESPONSIVE DESIGN (Tablets & Mobile Viewports)
    ============================================================================= */
 @media (max-width: 1024px) {
-    .investigation-modal-card {
+    .investigation-modal-card,
+    .modal-card.investigation-modal-card {
         width: 98vw;
         height: auto;
         max-height: 96vh;
@@ -1740,6 +1757,20 @@ textarea.inv-field-locked,
 }
 
 @media (max-width: 768px) {
+    .investigation-modal-overlay,
+    .modal-overlay.investigation-modal-overlay {
+        padding: 8px;
+        align-items: center;
+    }
+
+    .investigation-modal-card,
+    .modal-card.investigation-modal-card {
+        border-radius: 14px;
+        max-width: 98vw;
+        max-height: 94vh;
+        overflow: hidden;
+    }
+
     .investigation-modal-header {
         padding: 12px 16px;
     }
@@ -1855,11 +1886,14 @@ textarea.inv-field-locked,
     border-color: #78350f;
 }
 
-[data-theme="dark"] .btn-inv-edit {
+[data-theme="dark"] .btn-inv-edit,
+[data-theme="dark"] .btn-inv-expand {
     color: #38bdf8;
 }
 
-[data-theme="dark"] .btn-inv-edit:hover {
+[data-theme="dark"] .btn-inv-edit:hover,
+[data-theme="dark"] .btn-inv-expand:hover,
+[data-theme="dark"] .btn-inv-expand.active {
     background: #0c4a6e;
     color: #bae6fd;
 }
