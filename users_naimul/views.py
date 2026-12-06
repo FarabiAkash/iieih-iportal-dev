@@ -1105,6 +1105,28 @@ def profile_view(request):
         investigations_json_raw = request.POST.get('investigations_json', '[]').strip()
         investigations_summary = request.POST.get('investigations_summary', '').strip()
         save_mode = request.POST.get('save_mode', 'replace').strip().lower()
+        remove_keys_raw = request.POST.get('remove_keys', '').strip()
+
+        try:
+            raw_items_list = json.loads(investigations_json_raw) if investigations_json_raw else []
+            if not isinstance(raw_items_list, list):
+                return JsonResponse({'success': False, 'error': 'Invalid investigations payload.'}, status=400)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return JsonResponse({'success': False, 'error': 'Invalid investigations JSON.'}, status=400)
+
+        remove_key_set = set()
+        if remove_keys_raw:
+            try:
+                parsed_remove = json.loads(remove_keys_raw)
+                if isinstance(parsed_remove, list):
+                    remove_key_set = {
+                        rk
+                        for k in parsed_remove
+                        for rk in (_canonical_investigation_key({'key': k}),)
+                        if rk
+                    }
+            except (json.JSONDecodeError, TypeError, ValueError):
+                pass
 
         doctor_name = profile.get_surgeon_display_name()
         entered_by_display = get_logged_in_entered_by_display(request.user, profile)
@@ -1113,37 +1135,55 @@ def profile_view(request):
         if prescription_id and prescription_id.isdigit():
             # Any authenticated clinical staff may record investigations against a known
             # prescription ID — investigations do not require doctor-level ownership.
-            rx = Prescription.objects.filter(id=int(prescription_id)).first()
+            rx_qs = Prescription.objects.filter(id=int(prescription_id))
+            if patient_mrn:
+                rx_qs = rx_qs.filter(patient_mrn=patient_mrn)
+            rx = rx_qs.first()
 
         if not rx and patient_mrn:
             # Fallback: find today's prescription for this MRN owned by the current user.
-            today = date.today()
-            rx = Prescription.objects.filter(
+            today = timezone.localdate()
+            owner_q = Q()
+            for ident in (doctor_name, request.user.username, entered_by_display):
+                if ident:
+                    owner_q |= Q(prescribing_doctor__icontains=ident)
+            rx_qs = Prescription.objects.filter(
                 patient_mrn=patient_mrn,
                 date_created__date=today
-            ).filter(
-                Q(prescribing_doctor__icontains=doctor_name) |
-                Q(prescribing_doctor__icontains=request.user.username) |
-                Q(prescribing_doctor__icontains=entered_by_display)
-            ).order_by('-date_created').first()
+            )
+            if owner_q:
+                rx_qs = rx_qs.filter(owner_q)
+            rx = rx_qs.order_by('-date_created').first()
 
         if rx:
             existing_list = rx.investigations
-            stamped = normalize_and_stamp_investigations(
-                investigations_json_raw,
-                request.user,
-                profile=profile,
-                existing_items=existing_list,
-            )
-            final_list = (
-                _merge_stamped_investigations(existing_list, stamped)
-                if save_mode == 'merge'
-                else stamped
-            )
+            if remove_key_set:
+                existing_list = [
+                    prev for prev in existing_list
+                    if _canonical_investigation_key(prev) not in remove_key_set
+                ]
+            if save_mode == 'remove':
+                final_list = existing_list
+            else:
+                stamped = normalize_and_stamp_investigations(
+                    raw_items_list,
+                    request.user,
+                    profile=profile,
+                    existing_items=existing_list,
+                )
+                final_list = (
+                    _merge_stamped_investigations(existing_list, stamped)
+                    if save_mode == 'merge'
+                    else stamped
+                )
             rx.investigations_json = json.dumps(final_list)
             summary_line = ' | '.join(
                 [item['summary'] for item in final_list if item.get('summary')]
-            ) or investigations_summary
+            )
+            if not final_list and save_mode in ('replace', 'remove'):
+                summary_line = ''
+            elif not summary_line:
+                summary_line = investigations_summary
             rx.notes = _upsert_investigation_notes(rx.notes, summary_line)
             rx.save()
             return JsonResponse({
@@ -1155,14 +1195,23 @@ def profile_view(request):
                 'entered_by_username': request.user.username,
             })
 
+        if save_mode == 'remove':
+            return JsonResponse({
+                'success': True,
+                'message': 'No saved prescription record to update.',
+                'investigations': [],
+                'entered_by': entered_by_display,
+                'entered_by_username': request.user.username,
+            })
+
         stamped = normalize_and_stamp_investigations(
-            investigations_json_raw,
+            raw_items_list,
             request.user,
             profile=profile,
             existing_items=None,
         )
 
-        if patient_mrn or patient_name:
+        if (patient_mrn or patient_name) and (stamped or investigations_summary):
             summary_line = ' | '.join(
                 [item['summary'] for item in stamped if item.get('summary')]
             ) or investigations_summary
@@ -1618,7 +1667,6 @@ def profile_view(request):
         else:
             displayed_patients = SurgeryRecord.objects.none()
             search_error = True
-            import re
             is_mrn_like = bool(re.search(r'mrn|\bp\d|\b\d{3,}', search_query, re.IGNORECASE))
             search_error_headline = "Not a valid MRN number or not such patient found."
             if is_mrn_like:
