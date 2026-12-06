@@ -28,6 +28,10 @@
     // Map of canonicalKey -> saved investigation record (with signature & audit metadata)
     let _savedInvestigations = {};
 
+    // Pending saved-row deletions awaiting Undo window expiration or modal close/save
+    let _pendingDeletedSavedKeys = new Set();
+    let _pendingDeleteFlushTimer = null;
+
     // Backup state for Undo support
     let _lastDeletedRow = null;
 
@@ -589,6 +593,37 @@
             </div>`;
     }
 
+    function buildRowActionButtonsHtml(name, rowId, isSaved, isDrawerExpanded = false) {
+        const fixedCfg = getFixedInvestigationConfig(name);
+        const drawerKey = fixedCfg ? fixedCfg.shortKey : canonicalInvKey(name);
+        const safeJsName = escapeHtml(escapeJsSingleQuote(name));
+        const safeJsRowId = escapeHtml(escapeJsSingleQuote(rowId));
+        const safeJsDrawerKey = escapeHtml(escapeJsSingleQuote(drawerKey));
+        const expandIcon = isDrawerExpanded ? 'fa-circle-minus' : 'fa-circle-plus';
+        const expandActiveClass = isDrawerExpanded ? ' active' : '';
+        const expandBtn = `
+            <button type="button" class="btn-inv-expand${expandActiveClass}" onclick="toggleInvRowDetails('${safeJsDrawerKey}')" title="Toggle clinical details &amp; notes" aria-expanded="${isDrawerExpanded ? 'true' : 'false'}">
+                <i class="fa-solid ${expandIcon}"></i>
+            </button>`;
+
+        if (isSaved) {
+            return `${expandBtn}
+                <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${safeJsRowId}', '${safeJsName}')" title="Delete ${escapeHtml(name)} record">
+                    <i class="fa-solid fa-trash-can"></i>
+                </button>`;
+        }
+
+        const saveTitle = fixedCfg ? fixedCfg.saveTitle : `Save ${name} record`;
+        const deleteTitle = fixedCfg ? fixedCfg.deleteTitle : `Remove ${name} entry`;
+        return `${expandBtn}
+            <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${safeJsRowId}', '${safeJsName}')" title="${escapeHtml(deleteTitle)}">
+                <i class="fa-solid fa-trash-can"></i>
+            </button>
+            <button type="button" class="btn-inv-save-row" onclick="saveRowIndividual('${safeJsName}')" title="${escapeHtml(saveTitle)}">
+                <i class="fa-regular fa-floppy-disk"></i>
+            </button>`;
+    }
+
     function buildFixedInvestigationElements(cfg) {
         const tr = document.createElement('tr');
         tr.className = cfg.rowClass;
@@ -599,9 +634,6 @@
         if (cfg.isNonOcular) {
             tr.setAttribute('data-non-ocular', 'true');
         }
-
-        const safeJsName = escapeJsSingleQuote(cfg.name);
-        const safeJsRowId = escapeJsSingleQuote(cfg.rowId);
 
         const eyeToggleHtml = !cfg.isNonOcular
             ? buildEyeToggleHtml(cfg.rowId.replace('inv_row_', ''), `inv_eye_toggle_${cfg.shortKey}`, cfg.name)
@@ -623,12 +655,7 @@
             </td>
             <td class="col-action">
                 <div class="inv-action-btn-group">
-                    <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${safeJsRowId}', '${safeJsName}')" title="${escapeHtml(cfg.deleteTitle)}">
-                        <i class="fa-solid fa-trash-can"></i>
-                    </button>
-                    <button type="button" class="btn-inv-save-row" onclick="saveRowIndividual('${safeJsName}')" title="${escapeHtml(cfg.saveTitle)}">
-                        <i class="fa-regular fa-floppy-disk"></i>
-                    </button>
+                    ${buildRowActionButtonsHtml(cfg.name, cfg.rowId, false, false)}
                 </div>
             </td>
         `;
@@ -817,6 +844,7 @@
         const eye = getRowEyeState(row);
         const reActive = !isNonOcular && (eye === 'RE' || eye === 'BE');
         const leActive = !isNonOcular && (eye === 'LE' || eye === 'BE');
+        const hospitalState = getRowHospitalState(row);
 
         let data = {};
         let hasData = false;
@@ -869,7 +897,8 @@
         } else if (key === 'blood_sugar') {
             const testType = getElVal('sugar_test_type');
             const val = getElVal('sugar_value');
-            const location = getElVal('sugar_location') || 'Done at Hospital';
+            const sugarLocationEl = document.getElementById('sugar_location');
+            const location = (sugarLocationEl && String(sugarLocationEl.value || '').trim()) || 'Done at Hospital';
             const lastMeal = getElVal('sugar_last_meal');
             const diabeticStatus = getElVal('sugar_diabetic_status') || 'Non-Diabetic';
             const medStatus = getElVal('sugar_med_status');
@@ -881,13 +910,16 @@
                 diabetic_status: diabeticStatus,
                 med_status: medStatus
             };
-            hasData = Boolean(val || testType);
+            hasData = Boolean(val || testType || lastMeal || medStatus);
             if (hasData) {
                 const label = testType || 'RBS';
                 const unit = label === 'HbA1c' ? '%' : 'mg%';
-                summary = val
-                    ? `Blood Sugar (${label}): ${val} ${unit} (${location})`
-                    : `Blood Sugar (${label}): ${location}`;
+                const showLocation = Boolean(sugarLocationEl) || hospitalState.hospital_type !== 'Others';
+                const baseSummary = val ? `Blood Sugar (${label}): ${val} ${unit}` : `Blood Sugar (${label})`;
+                const extraParts = [];
+                if (showLocation) extraParts.push(`(${location})`);
+                if (medStatus) extraParts.push(`Meds: ${medStatus}`);
+                summary = extraParts.length ? `${baseSummary} ${extraParts.join(' ')}` : baseSummary;
             }
         } else if (key === 'colour_vision') {
             const reSel = reActive && isElEnabled('cv_re_select') ? getElVal('cv_re_select') : '';
@@ -988,7 +1020,6 @@
             }
         }
 
-        const hospitalState = getRowHospitalState(row);
         if (hasData && hospitalState.hospital_type === 'Others' && hospitalState.hospital_name) {
             summary = `${summary} [Hospital: ${hospitalState.hospital_name}]`;
         }
@@ -1230,6 +1261,7 @@
         }
         document.body.style.overflow = '';
         window.removeEventListener('keydown', handleInvKeyboardShortcuts);
+        flushPendingSavedDeletions();
     };
 
     function handleInvKeyboardShortcuts(event) {
@@ -1343,10 +1375,9 @@
         // Custom investigation: audit cell stays empty until saved
         const safeKey = canonicalInvKey(cleanName);
         const rowId = `inv_row_${safeKey}`;
-        const isNonOcular = window.isNonOcularInvestigation(cleanName);
-
-        const safeJsRowId = escapeJsSingleQuote(rowId);
-        const safeJsName = escapeJsSingleQuote(cleanName);
+        const isNonOcular = typeof options.isNonOcular === 'boolean'
+            ? options.isNonOcular
+            : window.isNonOcularInvestigation(cleanName);
 
         const tr = document.createElement('tr');
         tr.className = 'inv-row';
@@ -1384,12 +1415,7 @@
             </td>
             <td class="col-action">
                 <div class="inv-action-btn-group">
-                    <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${escapeHtml(safeJsRowId)}', '${escapeHtml(safeJsName)}')" title="Remove entry">
-                        <i class="fa-solid fa-trash-can"></i>
-                    </button>
-                    <button type="button" class="btn-inv-save-row" onclick="saveRowIndividual('${escapeHtml(safeJsName)}')" title="Save entry">
-                        <i class="fa-regular fa-floppy-disk"></i>
-                    </button>
+                    ${buildRowActionButtonsHtml(cleanName, rowId, false, false)}
                 </div>
             </td>
         `;
@@ -1446,11 +1472,52 @@
 
         quickAddInvestigation(invName, eye);
 
+        select.selectedIndex = 0;
         select.value = '';
         handleInvTypeChange();
     };
 
-    // ── Remove Row with Undo ──────────────────────────────────────────────────
+    // ── Remove Row with Undo & Deferred Backend Sync ──────────────────────────
+    function clearPendingDeleteFlushTimer() {
+        if (_pendingDeleteFlushTimer) {
+            clearTimeout(_pendingDeleteFlushTimer);
+            _pendingDeleteFlushTimer = null;
+        }
+    }
+
+    function schedulePendingDeletionFlush() {
+        clearPendingDeleteFlushTimer();
+        if (_pendingDeletedSavedKeys.size === 0) return;
+        _pendingDeleteFlushTimer = setTimeout(() => {
+            _pendingDeleteFlushTimer = null;
+            flushPendingSavedDeletions();
+        }, 4300);
+    }
+
+    async function flushPendingSavedDeletions(options = {}) {
+        clearPendingDeleteFlushTimer();
+        if (_pendingDeletedSavedKeys.size === 0) return null;
+
+        const keys = Array.from(_pendingDeletedSavedKeys);
+        _pendingDeletedSavedKeys.clear();
+
+        const pat = window._rxPatient || null;
+        if (!pat || !window._rxPrescriptionId) return null;
+
+        try {
+            const resp = await persistInvestigationsToBackend([], '', 'remove', keys, options);
+            if (!resp && !options.keepalive) {
+                keys.forEach(k => _pendingDeletedSavedKeys.add(k));
+            }
+            return resp;
+        } catch (err) {
+            if (!options.keepalive) {
+                keys.forEach(k => _pendingDeletedSavedKeys.add(k));
+            }
+            return null;
+        }
+    }
+
     window.removeInvestigationRow = function (rowId, name) {
         const row = document.getElementById(rowId);
         if (!row || row.classList.contains('inv-row-leaving')) return;
@@ -1485,12 +1552,14 @@
             if (drawer) drawer.remove();
             if (invKey && _savedInvestigations[invKey]) {
                 delete _savedInvestigations[invKey];
+                _pendingDeletedSavedKeys.add(invKey);
                 syncSavedRecordsToEMR();
+                schedulePendingDeletionFlush();
             }
             updateTotalCountBadge();
             refreshAuditColumnVisibility();
 
-            showInvToast(`Removed <strong>${escapeHtml(invName)}</strong>`, 'info', function () {
+            showInvToast(`Removed <strong>${escapeHtml(invName)}</strong>`, 'info', async function () {
                 const entry = deletedEntry || _lastDeletedRow;
                 if (!entry) return;
                 const tableBody = document.getElementById('invTableBody');
@@ -1526,9 +1595,25 @@
                     syncRowHospitalVisibility(restoredRow);
                 }
                 if (entry.savedRecord && restoredRow) {
+                    const wasStillPending = _pendingDeletedSavedKeys.delete(entry.key);
+                    if (_pendingDeletedSavedKeys.size === 0) {
+                        clearPendingDeleteFlushTimer();
+                    }
                     _savedInvestigations[entry.key] = entry.savedRecord;
                     syncRowDirtyState(restoredRow);
                     syncSavedRecordsToEMR();
+                    // If backend deletion already flushed before Undo, re-persist to restore server record
+                    if (!wasStillPending && window._rxPatient) {
+                        try {
+                            const restoredClean = stripAuditFields(entry.savedRecord);
+                            const resp = await persistInvestigationsToBackend([restoredClean], entry.savedRecord.summary || '', 'merge');
+                            if (resp && Array.isArray(resp.investigations)) {
+                                applyServerRecordsToStateAndTable(resp.investigations, { lockSaved: true });
+                            }
+                        } catch (err) {
+                            // UI remains restored cleanly
+                        }
+                    }
                 } else if (restoredRow) {
                     renderRowAuditCell(restoredRow, null);
                 }
@@ -1886,7 +1971,7 @@
         };
     }
 
-    async function persistInvestigationsToBackend(cleanItems, summaryText, saveMode) {
+    async function persistInvestigationsToBackend(cleanItems, summaryText, saveMode, removeKeys = [], fetchOptions = {}) {
         const pat = window._rxPatient || null;
         if (!pat) return null;
 
@@ -1895,6 +1980,9 @@
         payload.append('save_mode', saveMode || 'replace');
         payload.append('investigations_json', JSON.stringify(cleanItems));
         payload.append('investigations_summary', summaryText || '');
+        if (Array.isArray(removeKeys) && removeKeys.length > 0) {
+            payload.append('remove_keys', JSON.stringify(removeKeys));
+        }
         if (window._rxPrescriptionId) {
             payload.append('prescription_id', window._rxPrescriptionId);
         }
@@ -1910,7 +1998,8 @@
                 'X-CSRFToken': getCsrfToken(),
                 'X-Requested-With': 'XMLHttpRequest'
             },
-            body: payload
+            body: payload,
+            keepalive: Boolean(fetchOptions.keepalive)
         });
         if (!resp.ok) return null;
         const data = await resp.json();
@@ -1947,13 +2036,16 @@
 
         renderEmrInvestigationDisplay(records);
 
-        // Sync IOP quick summary boxes if IOP is saved
+        // Sync IOP quick summary boxes with saved IOP record (or reset when removed)
         const iopRec = _savedInvestigations['iop'];
         const iopOdEl = document.getElementById('emr_iop_od');
         const iopOsEl = document.getElementById('emr_iop_os');
         if (iopRec && iopRec.data) {
             if (iopOdEl) iopOdEl.value = iopRec.data.re_value || '-';
             if (iopOsEl) iopOsEl.value = iopRec.data.le_value || '-';
+        } else {
+            if (iopOdEl) iopOdEl.value = '-';
+            if (iopOsEl) iopOsEl.value = '-';
         }
     }
 
@@ -2126,36 +2218,19 @@
         if (!actionGroup) return;
 
         const wantsSavedButtons = Boolean(isSaved);
+        const hasExpandBtn = Boolean(actionGroup.querySelector('.btn-inv-expand'));
         const hasDeleteBtn = Boolean(actionGroup.querySelector('.btn-inv-delete'));
         const hasLockBadge = Boolean(actionGroup.querySelector('.inv-row-lock-badge'));
         const hasSaveBtn = Boolean(actionGroup.querySelector('.btn-inv-save-row'));
-        if (wantsSavedButtons && hasDeleteBtn && !hasSaveBtn && !hasLockBadge) return;
-        if (!wantsSavedButtons && hasDeleteBtn && hasSaveBtn && !hasLockBadge) return;
+        if (wantsSavedButtons && hasExpandBtn && hasDeleteBtn && !hasSaveBtn && !hasLockBadge) return;
+        if (!wantsSavedButtons && hasExpandBtn && hasDeleteBtn && hasSaveBtn && !hasLockBadge) return;
 
         const name = (row.getAttribute('data-investigation') || '').trim();
         const rowId = row.id || '';
-        const safeJsName = escapeHtml(escapeJsSingleQuote(name));
-        const safeJsRowId = escapeHtml(escapeJsSingleQuote(rowId));
+        const drawer = getDrawerForRow(row, rowId);
+        const isDrawerExpanded = Boolean(drawer && drawer.style.display !== 'none');
 
-        if (wantsSavedButtons) {
-            actionGroup.innerHTML = `
-                <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${safeJsRowId}', '${safeJsName}')" title="Delete ${escapeHtml(name)} record">
-                    <i class="fa-solid fa-trash-can"></i>
-                </button>
-            `;
-        } else {
-            const fixedCfg = getFixedInvestigationConfig(name);
-            const saveTitle = fixedCfg ? fixedCfg.saveTitle : `Save ${name} record`;
-            const deleteTitle = fixedCfg ? fixedCfg.deleteTitle : `Remove ${name} entry`;
-            actionGroup.innerHTML = `
-                <button type="button" class="btn-inv-delete" onclick="removeInvestigationRow('${safeJsRowId}', '${safeJsName}')" title="${escapeHtml(deleteTitle)}">
-                    <i class="fa-solid fa-trash-can"></i>
-                </button>
-                <button type="button" class="btn-inv-save-row" onclick="saveRowIndividual('${safeJsName}')" title="${escapeHtml(saveTitle)}">
-                    <i class="fa-regular fa-floppy-disk"></i>
-                </button>
-            `;
-        }
+        actionGroup.innerHTML = buildRowActionButtonsHtml(name, rowId, wantsSavedButtons, isDrawerExpanded);
     }
 
     // ── Saved Rows Are Permanently Locked ────────────────────────────────────
@@ -2196,17 +2271,29 @@
         }
 
         const cleanPayload = stripAuditFields(rec);
+        const pendingRemovals = Array.from(_pendingDeletedSavedKeys);
         let stampedItem = null;
+        let serverHandled = false;
 
         try {
-            const serverResp = await persistInvestigationsToBackend([cleanPayload], rec.summary, 'merge');
+            const serverResp = await persistInvestigationsToBackend([cleanPayload], rec.summary, 'merge', pendingRemovals);
             if (serverResp && Array.isArray(serverResp.investigations)) {
+                serverHandled = true;
+                pendingRemovals.forEach(k => _pendingDeletedSavedKeys.delete(k));
+                if (_pendingDeletedSavedKeys.size === 0) {
+                    clearPendingDeleteFlushTimer();
+                }
                 row.setAttribute('data-editing', 'false');
-                applyServerRecordsToStateAndTable(serverResp.investigations);
+                applyServerRecordsToStateAndTable(serverResp.investigations, { lockSaved: true });
                 stampedItem = _savedInvestigations[rec.key];
             }
         } catch (err) {
-            // Fall back to client system stamp below if offline / unmounted
+            serverHandled = false;
+        }
+
+        if (!serverHandled && window._rxPatient) {
+            showInvToast(`Failed to save <strong>${escapeHtml(rec.name)}</strong> to patient record. Please try again.`, 'warning');
+            return;
         }
 
         if (!stampedItem) {
@@ -2280,11 +2367,22 @@
         try {
             const serverResp = await persistInvestigationsToBackend(cleanItems, summaryLines.join(' | '), 'replace');
             if (serverResp && Array.isArray(serverResp.investigations)) {
+                _pendingDeletedSavedKeys.clear();
+                clearPendingDeleteFlushTimer();
                 applyServerRecordsToStateAndTable(serverResp.investigations, { lockSaved: true });
                 handledByServer = true;
             }
         } catch (err) {
             handledByServer = false;
+        }
+
+        if (!handledByServer && window._rxPatient) {
+            if (btnSave) {
+                btnSave.disabled = false;
+                btnSave.innerHTML = '<i class="fa-solid fa-check"></i> <span>Save Investigations</span>';
+            }
+            showInvToast('Unable to save investigations to the patient record. Please try again.', 'warning');
+            return;
         }
 
         if (!handledByServer) {
@@ -2453,6 +2551,8 @@
     }
 
     window.resetInvestigationState = function () {
+        clearPendingDeleteFlushTimer();
+        _pendingDeletedSavedKeys.clear();
         _savedInvestigations = {};
         window._investigationsState.saved_records = [];
         window._investigationsState.global_remarks = '';
@@ -2497,7 +2597,10 @@
                 const fixedCfg = getFixedInvestigationConfig(item.name);
                 let row = findRowsByInvestigation(tableBody, item.name, fixedCfg)[0];
                 if (!row) {
-                    row = window.quickAddInvestigation(item.name, item.eye || (item.is_non_ocular ? 'NA' : 'BE'), { silent: true });
+                    row = window.quickAddInvestigation(item.name, item.eye || (item.is_non_ocular ? 'NA' : 'BE'), {
+                        silent: true,
+                        isNonOcular: Boolean(item.is_non_ocular)
+                    });
                 }
                 if (row) {
                     populateRowFromRecord(row, item);
@@ -2527,8 +2630,11 @@
         window.resetInvestigationState();
     };
 
-    window.clearAllInvestigationsPrompt = function () {
+    window.clearAllInvestigationsPrompt = async function () {
         if (!confirm('Clear all investigation rows from the table?')) return;
+        const hadSavedRecords = Object.keys(_savedInvestigations).length > 0 || _pendingDeletedSavedKeys.size > 0;
+        clearPendingDeleteFlushTimer();
+        _pendingDeletedSavedKeys.clear();
         const tableBody = document.getElementById('invTableBody');
         if (tableBody) {
             tableBody.querySelectorAll('tr.inv-row').forEach(r => {
@@ -2542,9 +2648,22 @@
             refreshAuditColumnVisibility();
             updateTotalCountBadge();
             syncSavedRecordsToEMR();
+            if (hadSavedRecords && window._rxPatient && window._rxPrescriptionId) {
+                try {
+                    await persistInvestigationsToBackend([], '', 'replace');
+                } catch (err) {
+                    showInvToast('Cleared table locally, but failed to sync removal with server.', 'warning');
+                    return;
+                }
+            }
             showInvToast('All investigation rows cleared.', 'warning');
         }
     };
+
+    // Flush any pending saved-row deletion when leaving the page
+    window.addEventListener('pagehide', function () {
+        flushPendingSavedDeletions({ keepalive: true });
+    });
 
     // ── Order Re-workup ───────────────────────────────────────────────────────
     window.orderInvestigationReworkup = function () {
